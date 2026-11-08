@@ -23,8 +23,11 @@ function MessageText({ text }) {
 }
 
 // SP4: รูปแสดงในแชท / ไฟล์อื่นเป็นการ์ดดาวน์โหลด
+// แสดงในแชทเฉพาะรูปแบบ raster ที่ปลอดภัย (SVG อาจมี script ซ่อนอยู่ → ให้เป็นไฟล์ดาวน์โหลดแทน)
+const INLINE_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"];
+
 function Attachment({ file }) {
-  if (file.type.startsWith("image/")) {
+  if (INLINE_IMAGE_TYPES.includes(file.type)) {
     return (
       <a className="attach-img" href={file.url} target="_blank" rel="noreferrer" aria-label={`เปิดรูป ${file.name}`}>
         <img src={file.url} alt={file.name} />

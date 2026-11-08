@@ -81,6 +81,7 @@ export default function Login({ onLogin }) {
               id="name"
               autoFocus
               autoComplete="off"
+              maxLength={24}
               value={name}
               onChange={(e) => {
                 setName(e.target.value);

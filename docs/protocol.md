@@ -11,7 +11,7 @@
 
 | Event | Payload | Ack (callback) | Requirement |
 |---|---|---|---|
-| `register` | `{ name: string }` | `{ ok: true }` หรือ `{ ok: false, error: string }` | R3 |
+| `register` | `{ name: string, token?: string }` | `{ ok: true, token, resumed }` หรือ `{ ok: false, error: string }` | R3 |
 | `private:send` | `{ to: string, text?: string, file?: File }` | `{ ok, error? }` | R7 |
 | `group:create` | `{ group: string }` | `{ ok, error? }` | R8 |
 | `group:join` | `{ group: string }` | `{ ok, error? }` | R10 |
@@ -31,6 +31,14 @@
 `timestamp` = milliseconds (`Date.now()`)
 
 `File` = `{ name: string, type: string (MIME), data: ArrayBuffer }` ส่งเป็น binary ผ่าน Socket.IO ตรงๆ ขนาดไม่เกิน **5 MB** และฝั่งที่ได้รับจะมี `size` เพิ่มมาด้วย (SP4)
+
+## เชื่อมต่อใหม่ (reconnect)
+- `register` สำเร็จแล้ว server จะส่ง `token` ลับกลับมา client เก็บไว้ใน memory
+- ถ้าเน็ตหลุด Socket.IO จะต่อใหม่ให้อัตโนมัติ (ได้ socket ใหม่) แล้ว client ส่ง `register` ซ้ำด้วยชื่อเดิมกับ `token` เดิม
+  - ถ้า server ยังไม่รู้ว่า socket เก่าหลุดไปแล้ว (ชื่อยังถูกใช้อยู่) แต่ token ตรงกัน server จะปิด socket เก่า แล้วย้ายชื่อกับกลุ่มทั้งหมดมาที่ socket ใหม่ (`resumed: true`)
+  - ถ้า server รู้แล้วว่าหลุด (ลบออกจากระบบไปแล้ว) จะ register ตามปกติ (`resumed: false`) จากนั้น client จะ `group:join` กลุ่มที่เคยอยู่กลับเข้าไปเอง
+  - ถ้ามีคนอื่นเอาชื่อนั้นไปใช้แล้ว จะได้ error แล้วกลับไปหน้า Login
+- ชื่อผู้ใช้ยาวได้ไม่เกิน 24 ตัวอักษร ชื่อกลุ่มยาวได้ไม่เกิน 30 ตัวอักษร
 
 ## กติกา
 - ชื่อซ้ำ (ไม่สนตัวพิมพ์เล็ก/ใหญ่) → `register` ตอบ `{ ok: false, error: "Name already taken" }`

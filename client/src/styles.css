@@ -86,7 +86,8 @@ button:disabled { cursor: not-allowed; }
 .dot.bad { background: #dc2626; }
 
 /* ===== App layout ===== */
-.app { height: 100%; display: flex; }
+.app { height: 100%; display: flex; position: relative; }
+.conn-banner { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 10; background: #b45309; color: #fff; font-size: 14px; font-weight: 600; padding: 8px 16px; border-radius: 999px; box-shadow: 0 6px 16px rgba(17, 24, 39, 0.2); }
 
 /* ===== Sidebar ===== */
 .sidebar { width: 320px; flex-shrink: 0; background: var(--ink); color: #f9fafb; padding: 24px 16px; display: flex; flex-direction: column; gap: 20px; overflow-y: auto; }

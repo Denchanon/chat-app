@@ -1,12 +1,15 @@
 // Chat server — ดู event ทั้งหมดใน docs/protocol.md
 import "dotenv/config"; // โหลด server/.env (GEMINI_API_KEY, GEMINI_MODEL) — ต้องอยู่บรรทัดแรกก่อน import อื่น
 import { createServer } from "node:http";
+import { randomUUID } from "node:crypto";
 import { Server } from "socket.io";
 import { BOT_NAME, askBot, forgetUser, mentionsBot, askBotInGroup } from "./ai.js";
 
 const PORT = process.env.PORT || 3001;
 
 const MAX_FILE_SIZE = 5 * 1024 * 1024; // SP4: ไฟล์ใหญ่สุด 5 MB
+const MAX_NAME_LENGTH = 24; // ชื่อผู้ใช้
+const MAX_GROUP_LENGTH = 30; // ชื่อกลุ่ม
 
 // Deploy: ตั้ง CLIENT_ORIGIN = URL ของหน้าเว็บ (เช่น https://chat-app.vercel.app) คั่นหลายอันด้วย ,
 // ไม่ตั้ง = รับทุก origin (ใช้ตอนรันใน LAN)
@@ -21,12 +24,18 @@ const httpServer = createServer((req, res) => {
   res.writeHead(404).end();
 });
 const io = new Server(httpServer, {
-  cors: { origin: CLIENT_ORIGIN?.length ? CLIENT_ORIGIN : "*" },
+  cors: { origin: CLIENT_ORIGIN?.length ? CLIENT_ORIGIN : "*" }, // มีผลกับ HTTP เท่านั้น
+  // WebSocket ไม่ถูกเช็ก CORS โดยเบราว์เซอร์ → เช็ก Origin header เองตอน handshake
+  allowRequest: (req, callback) => {
+    if (!CLIENT_ORIGIN?.length) return callback(null, true);
+    callback(null, CLIENT_ORIGIN.includes(req.headers.origin));
+  },
   maxHttpBufferSize: MAX_FILE_SIZE + 1024 * 1024, // ค่าเริ่มต้น 1 MB → ขยายให้ส่งไฟล์ได้ (+เผื่อ metadata)
 });
 
 // ---------- State ----------
 const users = new Map(); // name -> socket.id
+const sessions = new Map(); // name -> token ลับ ใช้ยืนยันว่าเป็นคนเดิมตอนเชื่อมต่อใหม่
 const groups = new Map(); // groupName -> { name, owner, members: Set<string> }
 
 const botBusy = new Set(); // ชื่อคน / "group:<name>" ที่กำลังรอคำตอบจาก bot (กันส่งรัว → โดน rate limit ของ free tier)
@@ -78,18 +87,39 @@ io.on("connection", (socket) => {
   console.log(`[connect] ${socket.id} from ${socket.handshake.address}`);
 
   // R3: unique name
-  socket.on("register", ({ name } = {}, ack = () => {}) => {
+  // token: ตอน register สำเร็จ server ให้ token ลับไป ถ้าเน็ตหลุดแล้วต่อใหม่ client ส่ง token เดิมมา
+  // เพื่อพิสูจน์ว่าเป็นคนเดิม → ได้ชื่อเดิมคืน แม้ server ยังไม่รู้ว่า socket เก่าหลุดไปแล้ว
+  socket.on("register", ({ name, token } = {}, ack = () => {}) => {
     name = String(name ?? "").trim();
     if (!name) return ack({ ok: false, error: "Name is required" });
+    if (name.length > MAX_NAME_LENGTH) return ack({ ok: false, error: `Name must be at most ${MAX_NAME_LENGTH} characters` });
     if (socket.data.name) return ack({ ok: false, error: "Already registered" });
-    if (isNameTaken(name)) return ack({ ok: false, error: "Name already taken" });
+
+    let resumed = false;
+    if (isNameTaken(name)) {
+      const isOwner = token && users.has(name) && sessions.get(name) === token;
+      if (!isOwner) return ack({ ok: false, error: "Name already taken" });
+
+      // คนเดิมกลับมา: ปิด socket เก่า แล้วย้ายทุกอย่างมาที่ socket ใหม่ (ไม่ต้องแจ้งคนอื่นว่าออก)
+      const old = io.sockets.sockets.get(users.get(name));
+      if (old) {
+        old.data.replaced = true;
+        old.disconnect(true);
+      }
+      for (const g of groups.values()) {
+        if (g.members.has(name)) socket.join(`group:${g.name}`);
+      }
+      resumed = true;
+    }
 
     socket.data.name = name;
     users.set(name, socket.id);
+    const newToken = resumed ? sessions.get(name) : randomUUID(); // คนเดิมใช้ token เดิมต่อ
+    sessions.set(name, newToken);
     socket.join("registered");
-    ack({ ok: true });
+    ack({ ok: true, token: newToken, resumed });
 
-    console.log(`[register] ${name}`);
+    console.log(`[register] ${name}${resumed ? " (reconnected)" : ""}`);
     broadcastUsers(); // R4
     socket.emit("groups:list", groupList()); // R9
   });
@@ -136,7 +166,12 @@ io.on("connection", (socket) => {
     console.log(`[bot] ${from} -> ${BOT_NAME}: ${text}`);
 
     botBusy.add(from);
-    const stopTyping = startBotTyping(() => socket.emit("typing", { room: `dm:${BOT_NAME}`, from: BOT_NAME }));
+    const session = sessions.get(from);
+    // ส่งหา socket ปัจจุบันของ user (ถ้าเน็ตหลุดแล้วต่อใหม่ระหว่างรอ AI ก็ยังได้คำตอบ)
+    const toUser = (event, payload) => {
+      if (sessions.get(from) === session && users.has(from)) io.to(users.get(from)).emit(event, payload);
+    };
+    const stopTyping = startBotTyping(() => toUser("typing", { room: `dm:${BOT_NAME}`, from: BOT_NAME }));
     let reply;
     try {
       reply = await askBot(from, text); // HTTPS → Gemini API
@@ -150,9 +185,8 @@ io.on("connection", (socket) => {
       botBusy.delete(from);
     }
 
-    // user อาจออกไปแล้วระหว่างรอ AI
-    if (!socket.connected) return;
-    socket.emit("private:message", { from: BOT_NAME, to: from, text: reply, timestamp: Date.now() });
+    // user อาจออกไปแล้วระหว่างรอ AI → toUser จะไม่ส่ง
+    toUser("private:message", { from: BOT_NAME, to: from, text: reply, timestamp: Date.now() });
   }
 
   // R8: create group — ตอนสร้างมีแค่ผู้สร้างเป็นสมาชิก
@@ -162,6 +196,7 @@ io.on("connection", (socket) => {
 
     if (!me) return ack({ ok: false, error: "Not registered" });
     if (!group) return ack({ ok: false, error: "Group name is required" });
+    if (group.length > MAX_GROUP_LENGTH) return ack({ ok: false, error: `Group name must be at most ${MAX_GROUP_LENGTH} characters` });
     if (groups.has(group)) return ack({ ok: false, error: "Group name already taken" });
 
     // สมาชิกเริ่มต้นมีแค่ผู้สร้างคนเดียว (R8)
@@ -259,7 +294,9 @@ io.on("connection", (socket) => {
   socket.on("disconnect", () => {
     const name = socket.data.name;
     if (!name) return;
+    if (socket.data.replaced) return; // ถูกแทนที่ด้วย socket ใหม่ของคนเดิม → ไม่ต้องลบอะไร
     users.delete(name);
+    sessions.delete(name);
     forgetUser(name); // ลบประวัติแชทกับ bot
     console.log(`[disconnect] ${name}`);
     broadcastUsers();
@@ -276,4 +313,11 @@ io.on("connection", (socket) => {
 
 httpServer.listen(PORT, "0.0.0.0", () => {
   console.log(`Chat server listening on 0.0.0.0:${PORT}`);
+});
+
+// Railway/Render ส่ง SIGTERM ตอน deploy ใหม่ → ปิด socket ทั้งหมดอย่างเรียบร้อย (client จะต่อใหม่เอง)
+process.on("SIGTERM", () => {
+  console.log("SIGTERM received, closing server");
+  io.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 3000).unref();
 });

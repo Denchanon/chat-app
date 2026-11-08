@@ -8,3 +8,6 @@ const SERVER_URL =
 // transports: ["websocket"] → เปิด WebSocket ตรงๆ (ข้าม HTTP long-polling ของ Socket.IO)
 // ข้อความแชททั้งหมดจึงวิ่งผ่าน WebSocket connection เดียวที่ค้างไว้ (R2)
 export const socket = io(SERVER_URL, { autoConnect: false, transports: ["websocket"] });
+
+// ใช้ทดสอบตอน dev เท่านั้น (เช่น จำลองเน็ตหลุดด้วย window.__socket.io.engine.close()) — ไม่ถูกใส่ใน build จริง
+if (import.meta.env.DEV) window.__socket = socket;

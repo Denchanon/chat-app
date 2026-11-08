@@ -137,7 +137,7 @@ export default function Sidebar({
       {/* R8 */}
       <form onSubmit={create} className="new-group">
         <label htmlFor="newgroup" className="sr-only">ชื่อกลุ่มใหม่</label>
-        <input id="newgroup" placeholder="ชื่อกลุ่มใหม่" value={newGroup} onChange={(e) => setNewGroup(e.target.value)} />
+        <input id="newgroup" maxLength={30} placeholder="ชื่อกลุ่มใหม่" value={newGroup} onChange={(e) => setNewGroup(e.target.value)} />
         <button type="submit" aria-label="สร้างกลุ่ม" className="btn-icon-primary"><Icon.Plus /></button>
       </form>
     </aside>

@@ -16,7 +16,10 @@ export default function App() {
   const [activeRoom, setActiveRoom] = useState(null);
   const [unread, setUnread] = useState({}); // SP3: { [roomKey]: จำนวนข้อความที่ยังไม่อ่าน }
   const [typing, setTyping] = useState({}); // SP2: { [roomKey]: { [name]: หมดอายุเมื่อ (ms) } }
+  const [connected, setConnected] = useState(true);
   const meRef = useRef(null);
+  const tokenRef = useRef(null); // token จาก server ใช้ขอชื่อเดิมคืนตอนเชื่อมต่อใหม่
+  const groupsRef = useRef([]);
   const activeRoomRef = useRef(null); // ให้ handler ของ socket (สร้างครั้งเดียว) เห็นห้องที่เปิดอยู่ล่าสุด
 
   useEffect(() => {
@@ -43,7 +46,37 @@ export default function App() {
     };
 
     socket.on("users:list", setUsers);
-    socket.on("groups:list", setGroups);
+    socket.on("groups:list", (list) => {
+      groupsRef.current = list;
+      setGroups(list);
+    });
+
+    // เน็ตหลุดแล้วต่อใหม่: Socket.IO สร้าง socket ใหม่ให้อัตโนมัติ แต่ server ยังไม่รู้ว่าเป็นใคร
+    // → register ซ้ำด้วยชื่อ + token เดิม แล้ว join กลุ่มที่เคยอยู่กลับเข้าไป
+    const onConnect = () => {
+      setConnected(true);
+      const name = meRef.current;
+      if (!name) return; // ยังไม่ได้ login (หน้า Login จัดการเอง)
+      socket.emit("register", { name, token: tokenRef.current }, (res) => {
+        if (!res.ok) {
+          alert(`เชื่อมต่อใหม่ไม่สำเร็จ: ${res.error}\nกรุณา login ใหม่`);
+          meRef.current = null;
+          tokenRef.current = null;
+          setMe(null);
+          return;
+        }
+        tokenRef.current = res.token;
+        if (!res.resumed) {
+          // server ลบเราออกจากกลุ่มไปแล้วตอนหลุด → join กลับเอง (R10: join ด้วยตัวเองเท่านั้น)
+          for (const g of groupsRef.current) {
+            if (g.members.includes(name)) socket.emit("group:join", { group: g.name }, () => {});
+          }
+        }
+      });
+    };
+    const onDisconnect = () => setConnected(false);
+    socket.on("connect", onConnect);
+    socket.on("disconnect", onDisconnect);
     socket.on("private:message", (msg) => {
       const other = msg.from === meRef.current ? msg.to : msg.from;
       addMessage(`dm:${other}`, msg);
@@ -74,6 +107,8 @@ export default function App() {
     return () => {
       socket.off("users:list");
       socket.off("groups:list");
+      socket.off("connect", onConnect);
+      socket.off("disconnect", onDisconnect);
       socket.off("private:message");
       socket.off("group:message");
       socket.off("typing");
@@ -87,6 +122,7 @@ export default function App() {
       socket.emit("register", { name }, (res) => {
         if (res.ok) {
           meRef.current = name;
+          tokenRef.current = res.token;
           setMe(name);
         }
         resolve(res);
@@ -127,6 +163,9 @@ export default function App() {
 
   return (
     <div className="app">
+      {!connected && (
+        <div className="conn-banner" role="status">การเชื่อมต่อหลุด กำลังเชื่อมต่อใหม่…</div>
+      )}
       <Sidebar
         me={me}
         users={users}
